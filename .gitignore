@@ -11,3 +11,4 @@ drift_report.html
 .vscode/
 # Monitoring reports
 reports/
+logs/
