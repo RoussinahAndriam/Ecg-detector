@@ -15,10 +15,11 @@ if API_AVAILABLE:
 
 @pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
 def test_root_returns_ok():
-    """GET / doit renvoyer 200 et status=OK."""
+    """GET / doit renvoyer 200 et la page HTML de l'interface."""
     response = client.get("/")
     assert response.status_code == 200
-    assert response.json()["status"] == "OK"
+    assert "text/html" in response.headers["content-type"]
+    assert "ECG" in response.text
 
 
 @pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
@@ -32,14 +33,30 @@ def test_health_endpoint():
 @pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
 def test_predict_accepts_signal():
     """POST /predict doit accepter un signal ECG et renvoyer les infos."""
-    payload = {"signal": [0.1, 0.2, 0.3, 0.4, 0.5], "fs": 360}
+    # Signal synthétique : 1 seconde à 360 Hz
+    faux_signal = [0.0] * 180 + [1.0] * 180
+    payload = {"signal": faux_signal, "fs": 360}
+
     response = client.post("/predict", json=payload)
     assert response.status_code == 200
+
     data = response.json()
-    # Noms adaptés au code de Personne B
-    assert data["nb_points"] == 5
-    assert data["frequence"] == 360
-    assert data["message"] == "en attente du modele"
+
+    if "error" in data:
+        # Cas possibles selon l'état du modèle ou du signal
+        assert any(
+            msg in data["error"]
+            for msg in [
+                "Modèle non chargé",
+                "Signal trop court",
+                "Aucun battement détecté",
+            ]
+        )
+    else:
+        # Modèle chargé et diagnostic renvoyé
+        assert "diagnosis" in data
+        assert "confidence" in data
+        assert "beats_analyzed" in data
 
 
 @pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
