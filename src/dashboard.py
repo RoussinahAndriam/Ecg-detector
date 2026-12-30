@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -16,8 +17,10 @@ st.markdown(
 )
 
 st.sidebar.header("⚙️ Configuration")
-api_url = st.sidebar.text_input("URL de l'API FastAPI", "http://127.0.0.1:8000")
-
+# api_url = st.sidebar.text_input("URL de l'API FastAPI", "http://127.0.0.1:8000")
+api_url = st.sidebar.text_input(
+    "URL de l'API FastAPI", os.environ.get("API_URL") or "http://127.0.0.1:8000"
+).strip().rstrip("/")
 # --- SECTION 1 : SIGNAL NUMÉRIQUE ---
 st.header("1. Prédiction sur signal numérique")
 st.write(
