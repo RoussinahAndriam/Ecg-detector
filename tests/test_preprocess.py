@@ -50,3 +50,28 @@ def test_extract_beats_empty():
     peaks = np.array([]).astype(int)
     beats = extract_beats(signal, peaks, window=100)
     assert len(beats) == 0
+
+def synthetic_ecg(fs, seconds=10, bpm=60):
+    """Pics R étroits suivis d'ondes T larges."""
+    t = np.arange(int(seconds * fs)) / fs
+    beats = np.arange(0.5, seconds, 60 / bpm)
+    r = sum(np.exp(-((t - b) / 0.012) ** 2) for b in beats)
+    return r + sum(0.35 * np.exp(-((t - b - 0.3) / 0.05) ** 2) for b in beats)
+
+
+@pytest.mark.parametrize("fs", [100, 250, 360, 500])
+def test_heart_rate_independent_of_sampling_rate(fs):
+    """Les ondes T ne sont pas comptées, quelle que soit la fréquence."""
+    from preprocess import prepare_beats, mean_heart_rate
+    _, features, peaks, kept = prepare_beats(synthetic_ecg(fs), fs=fs)
+    assert len(peaks) == 10
+    assert len(features) == len(kept)
+    assert abs(mean_heart_rate(peaks) - 60) < 1
+
+
+def test_labels_follow_annotation_position():
+    """L'étiquette vient de l'annotation la plus proche, pas de son rang."""
+    from train import label_beats
+    samples = [10, 200, 500, 800]
+    symbols = ["+", "N", "V", "A"]
+    assert label_beats([205, 350, 498, 803], samples, symbols).tolist() == [0, -1, 1, 2]

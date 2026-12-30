@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import streamlit as st
 import requests
 from PIL import Image
@@ -18,7 +21,7 @@ api_url = st.sidebar.text_input("URL de l'API FastAPI", "http://127.0.0.1:8000")
 # --- SECTION 1 : SIGNAL NUMÉRIQUE ---
 st.header("1. Prédiction sur signal numérique")
 st.write(
-    "Envoie un extrait ECG réel (1 seconde, 360 points) issu de la base MIT-BIH "
+    "Envoie un extrait ECG réel (5 secondes, 1800 points) issu de la base MIT-BIH "
     "à l'endpoint `/predict`."
 )
 
@@ -60,17 +63,23 @@ if uploaded_file is not None:
     image = Image.open(uploaded_file)
     st.image(image, caption="Image ECG", use_column_width=True)
 
-    if st.button("Analyser l'image"):
+    duration = st.number_input(
+        "Durée couverte par le tracé (secondes)", min_value=2.0, max_value=120.0, value=None
+    )
+
+    if st.button("Analyser l'image", disabled=duration is None):
         try:
             files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
             with st.spinner("Analyse en cours..."):
-                response = requests.post(f"{api_url}/predict/image", files=files)
+                response = requests.post(
+                    f"{api_url}/predict/image", files=files, data={"duration_seconds": duration}
+                )
 
             if response.status_code == 200:
                 result = response.json()
                 st.success("✅ Image analysée")
 
-                diag = result.get("diagnosis", {})
+                diag = result.get("diagnosis") or {}
                 hr = result.get("heart_rate", {})
 
                 col1, col2, col3, col4 = st.columns(4)
@@ -82,7 +91,7 @@ if uploaded_file is not None:
                 with st.expander("Détails JSON"):
                     st.json(result)
             else:
-                st.error(f"❌ Erreur API (code {response.status_code})")
+                st.error(f"❌ Erreur API (code {response.status_code}) : {response.text}")
         except requests.exceptions.ConnectionError:
             st.error("❌ API injoignable.")
 
@@ -99,10 +108,15 @@ st.write(
 col1, col2 = st.columns([1, 2])
 with col1:
     if st.button("🔄 Générer les rapports de dérive"):
-        import subprocess
         with st.spinner("Analyse Evidently..."):
-            subprocess.run(["python", "src/monitor.py"], capture_output=True)
-        st.success("Rapports générés")
+            run = subprocess.run(
+                [sys.executable, "src/monitor.py"], capture_output=True, text=True
+            )
+        if run.returncode == 0:
+            st.success("Rapports générés")
+        else:
+            st.error("❌ Échec de la génération")
+            st.code(run.stderr[-1500:])
 
 with col2:
     report_choice = st.selectbox(
