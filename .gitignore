@@ -2,8 +2,10 @@ __pycache__/
 *.pyc
 .env
 venv/
+.venv/
 data/mitbih/
 *.pkl
+!models/ecg_model.pkl
 *.pt
 mlruns/
 .dvc/cache/

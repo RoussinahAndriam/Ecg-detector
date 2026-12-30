@@ -1,25 +1,11 @@
 """
 Module de calcul du rythme cardiaque à partir d'un signal ECG.
-Gère les signaux courts via un fallback SciPy si NeuroKit2 échoue.
+Gère les signaux courts via notre propre détecteur si NeuroKit2 échoue.
 """
 import numpy as np
 import neurokit2 as nk
-from scipy.signal import find_peaks, butter, filtfilt
 
-
-def _detect_peaks_fallback(signal: np.ndarray, fs: int) -> np.ndarray:
-    """Détection R-peaks simple (fallback si NeuroKit2 échoue)."""
-    nyq = 0.5 * fs
-    try:
-        b, a = butter(4, [0.5/nyq, 45.0/nyq], btype='band')
-        filtered = filtfilt(b, a, signal)
-    except Exception:
-        filtered = signal
-
-    height = np.std(filtered) * 0.4
-    distance = int(0.3 * fs)  # min 300ms entre 2 battements
-    peaks, _ = find_peaks(filtered, height=height, distance=distance)
-    return peaks
+from preprocess import detect_r_peaks
 
 
 def calculate_heart_rate(signal: np.ndarray, fs: int = 360) -> dict:
@@ -43,10 +29,10 @@ def calculate_heart_rate(signal: np.ndarray, fs: int = 360) -> dict:
         if len(r_peaks) < 2:
             raise ValueError("Pas assez de pics détectés par NeuroKit2")
     except Exception:
-        # Fallback SciPy
+        # Repli sur notre détecteur
         method = "fallback"
         try:
-            r_peaks = _detect_peaks_fallback(signal, fs)
+            r_peaks = detect_r_peaks(signal, fs)
         except Exception as e:
             return {"error": f"Détection impossible : {str(e)}"}
 

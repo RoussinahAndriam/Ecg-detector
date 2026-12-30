@@ -43,7 +43,11 @@
     <p>Uploadez une image d'ECG pour détecter le rythme cardiaque et les arythmies.</p>
 
     <div class="upload-zone">
-        <input type="file" id="fileInput" accept="image/*">
+        <input type="file" id="fileInput" accept="image/png,image/jpeg">
+        <br><br>
+        <label>Durée couverte par le tracé (secondes) :
+            <input type="number" id="duration" min="2" max="120" step="0.1" placeholder="ex. 5">
+        </label>
         <br><br>
         <button onclick="predictECG()">  Analyser l'ECG</button>
     </div>
@@ -72,13 +76,20 @@
                 return;
             }
 
+            const duration = document.getElementById('duration');
+            if (!duration.value || !duration.checkValidity()) {
+                alert('Indiquez la durée du tracé, entre 2 et 120 secondes');
+                return;
+            }
+
             result.innerHTML = '<p>  Analyse en cours...</p>';
 
             const formData = new FormData();
             formData.append('file', file);
+            formData.append('duration_seconds', duration.value);
 
             try {
-                const response = await fetch('http://localhost:8000/predict/image', {
+                const response = await fetch('/predict/image', {
                     method: 'POST',
                     body: formData
                 });
@@ -86,7 +97,7 @@
                 const data = await response.json();
 
                 if (!response.ok) {
-                    result.innerHTML = `<div class="card error">  Erreur : ${data.detail || JSON.stringify(data)}</div>`;
+                    result.innerHTML = `<div class="card error">  Erreur : ${typeof data.detail === 'string' ? data.detail : JSON.stringify(data)}</div>`;
                     return;
                 }
 
@@ -105,8 +116,9 @@
                     <div class="card">
                         <h3> Diagnostic</h3>
                         <p><strong>Classe :</strong> ${diag.class || 'N/A'}</p>
-                        <p><strong>Confiance :</strong> ${(diag.confidence * 100).toFixed(1)}%</p>
+                        <p><strong>Confiance :</strong> ${diag.confidence === undefined ? 'N/A' : (diag.confidence * 100).toFixed(1) + '%'}</p>
                         <p><strong>Battements analysés :</strong> ${diag.beats_analyzed || 0}</p>
+                        <p><strong>Détail :</strong> ${Object.entries(diag.beats_by_class || {}).map(([k, n]) => `${k} : ${n}`).join(', ') || 'N/A'}</p>
                     </div>
                     <details>
                         <summary>Voir le JSON complet</summary>

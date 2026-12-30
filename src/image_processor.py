@@ -2,11 +2,11 @@
 Module d'extraction de signal ECG depuis une image.
 Utilise OpenCV pour :
 1. Charger l'image
-2. La binariser (noir/blanc)
-3. Supprimer la grille rose/rouge
-4. Extraire le tracé du signal
+2. Garder les pixels sombres (la grille claire disparaît)
+3. Supprimer le cadre et isoler le tracé (le texte est écarté)
+4. Convertir le tracé en signal, à l'échelle de temps réelle
 """
-import  cv2
+import cv2
 import numpy as np
 
 
@@ -19,78 +19,46 @@ def load_image(image_bytes: bytes) -> np.ndarray:
     return image
 
 
-def preprocess_image(image: np.ndarray) -> np.ndarray:
-    """
-    Convertit l'image en binaire noir/blanc.
-    - Gris
-    - Inversion si fond noir
-    - Binarisation adaptative
-    """
+def isolate_trace(image: np.ndarray) -> np.ndarray:
+    """Renvoie un masque booléen ne contenant que le tracé ECG."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
- 
     if np.mean(gray) < 128:
         gray = 255 - gray
 
- 
-    binary = cv2.adaptiveThreshold(
-        gray,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY_INV,
-        blockSize=15,
-        C=5,
-    )
-    return binary
+    dark = (gray < 120).astype(np.uint8) * 255
+    h, w = dark.shape
+
+    # Le cadre du graphique : très longues lignes droites
+    horizontal = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((1, max(2, w // 2)), np.uint8))
+    vertical = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((max(2, int(h * 0.6)), 1), np.uint8))
+    dark = cv2.subtract(dark, cv2.add(horizontal, vertical))
+
+    # Le tracé est l'élément connecté le plus large
+    joined = cv2.dilate(dark, np.ones((3, 3), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    if count > 1:
+        widest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_WIDTH]))
+        if stats[widest, cv2.CC_STAT_WIDTH] >= 0.3 * w:
+            return (labels == widest) & (dark > 0)
+    raise ValueError("Tracé ECG introuvable dans l'image (tracé sombre et continu attendu).")
 
 
-def remove_grid(binary: np.ndarray) -> np.ndarray:
-    
-    horizontal_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (40, 1))
-    horizontal_lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, horizontal_kernel)
+def extract_signal(image: np.ndarray, duration_seconds: float, fs: int = 360) -> np.ndarray:
+    """
+    Convertit le tracé en signal échantillonné à `fs`.
+    `duration_seconds` est la durée couverte par le tracé : elle ne peut pas
+    se déduire des pixels, et le BPM en dépend directement.
+    """
+    trace = isolate_trace(image)
+    columns = np.where(trace.any(axis=0))[0]
+    top = np.array([np.argmax(trace[:, x]) for x in columns])
+    bottom = np.array([trace.shape[0] - 1 - np.argmax(trace[::-1, x]) for x in columns])
 
- 
-    vertical_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 40))
-    vertical_lines = cv2.morphologyEx(binary, cv2.MORPH_OPEN, vertical_kernel)
- 
-    grid = cv2.add(horizontal_lines, vertical_lines)
- 
-    clean = cv2.subtract(binary, grid)
-    return clean
+    # Dans une colonne montante, on garde le point le plus loin de la ligne de base
+    baseline = np.median((top + bottom) / 2)
+    y = np.where(baseline - top >= bottom - baseline, top, bottom)
 
-
-def extract_signal(image: np.ndarray, fs: float = 360) -> np.ndarray:
-    
-    binary = preprocess_image(image)
-    clean = remove_grid(binary)
-
-    h, w = clean.shape
-    signal = []
-
-    for x in range(w):
-        column = clean[:, x]
-        dark_pixels = np.where(column > 0)[0]
-
-        if len(dark_pixels) > 0:
-           
-            y_position = np.mean(dark_pixels)
-        else:
-         
-            y_position = signal[-1] if signal else h / 2
-
-        signal.append(y_position)
-
-    signal = np.array(signal, dtype=np.float32)
-
-   
-    signal = h - signal
-
-     
-    signal = (signal - np.mean(signal)) / (np.std(signal) + 1e-8)
-
-    return signal
-
-
-def image_to_signal(image_bytes: bytes, fs: float = 360) -> np.ndarray:
-    """Pipeline complet : bytes → signal numérique."""
-    image = load_image(image_bytes)
-    return extract_signal(image, fs=fs)
+    samples = int(round(duration_seconds * fs))
+    positions = np.linspace(columns[0], columns[-1], samples)
+    signal = -np.interp(positions, columns, y)
+    return (signal - np.mean(signal)) / (np.std(signal) + 1e-8)

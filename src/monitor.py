@@ -12,40 +12,29 @@ OUTPUT_NO_DRIFT = "reports/drift_no_change.html"
 FEATURES = ["mean", "std", "min", "max", "r_peaks_count", "heart_rate"]
 
 
-def build_current_data(n=200, drift=False, seed=7):
+def build_current_data(reference, n=200, drift=False, seed=7):
     """
     Données de production.
     - Si drift=False et que logs/predictions.csv existe avec assez de lignes,
       on utilise les vraies prédictions loguées par l'API.
-    - Sinon, on génère un lot simulé (réaliste, avec ou sans dérive).
+    - Sinon, on simule un lot tiré de la référence, avec ou sans dérive.
     """
     if not drift and os.path.exists(CURRENT_CSV):
         df = pd.read_csv(CURRENT_CSV)
         if set(FEATURES).issubset(df.columns) and len(df) >= 20:
+            print(f"Données courantes : {len(df)} battements logués par l'API")
             return df[FEATURES].copy()
 
-    rng = np.random.default_rng(seed)
-
+    current = reference.sample(n, replace=True, random_state=seed).reset_index(drop=True)
+    print(f"Données courantes : {n} battements simulés")
     if drift:
-        # Dérive simulée : patients plus âgés, signaux plus bruités
-        return pd.DataFrame({
-            "mean": rng.normal(0.4, 1.4, n),
-            "std": rng.normal(1.5, 0.4, n),
-            "min": rng.normal(-2.5, 0.5, n),
-            "max": rng.normal(2.5, 0.5, n),
-            "r_peaks_count": rng.integers(50, 75, n),
-            "heart_rate": rng.normal(60, 10, n),
-        })
-
-    # Pas de dérive
-    return pd.DataFrame({
-        "mean": rng.normal(0, 1, n),
-        "std": rng.normal(1, 0.2, n),
-        "min": rng.normal(-2, 0.3, n),
-        "max": rng.normal(2, 0.3, n),
-        "r_peaks_count": rng.integers(70, 90, n),
-        "heart_rate": rng.normal(75, 5, n),
-    })
+        # Dérive simulée : signaux plus bruités, rythme plus lent
+        rng = np.random.default_rng(seed)
+        current["mean"] += rng.normal(0.4, 0.3, n)
+        current["std"] *= rng.normal(1.5, 0.2, n)
+        current["min"] -= rng.normal(1.5, 0.5, n)
+        current["heart_rate"] *= rng.normal(0.7, 0.05, n)
+    return current
 
 
 def run_drift(reference_df, current_df, out_html, label):
@@ -57,8 +46,8 @@ def run_drift(reference_df, current_df, out_html, label):
 
     result = report.as_dict()
     drift = result["metrics"][0]["result"]["dataset_drift"]
-    share = result["metrics"][0]["result"]["drift_share"]
-    print(f"Dataset Drift : {drift} — share: {share * 100:.1f}%")
+    share = result["metrics"][0]["result"]["share_of_drifted_columns"]
+    print(f"Dataset Drift : {drift} — colonnes en dérive : {share * 100:.1f}%")
     return drift
 
 
@@ -70,14 +59,14 @@ def main():
         )
 
     reference = pd.read_csv(REFERENCE_CSV)[FEATURES]
-    print(f"Référence : {len(reference)} enregistrements MIT-BIH")
+    print(f"Référence : {len(reference)} battements MIT-BIH")
 
     # Scénario 1 : production normale
-    current_normal = build_current_data(drift=False)
+    current_normal = build_current_data(reference, drift=False)
     run_drift(reference, current_normal, OUTPUT_NO_DRIFT, "Production normale")
 
     # Scénario 2 : production avec dérive
-    current_drift = build_current_data(drift=True)
+    current_drift = build_current_data(reference, drift=True)
     run_drift(reference, current_drift, OUTPUT_HTML, "Production avec dérive")
 
 

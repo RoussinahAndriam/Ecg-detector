@@ -64,3 +64,47 @@ def test_predict_invalid_input():
     """POST /predict sans signal doit renvoyer 422."""
     response = client.post("/predict", json={"fs": 360})
     assert response.status_code == 422
+
+
+def send_image(path, **data):
+    with open(path, "rb") as f:
+        return client.post(
+            "/predict/image", files={"file": ("ecg.png", f, "image/png")}, data=data
+        )
+
+
+@pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
+@pytest.mark.parametrize("name, seconds, expected_bpm", [
+    ("test_ecg", 5, 75),        # BPM calculés sur les annotations MIT-BIH
+    ("test_ecg_2", 5, 59),
+    ("test_ecg_long", 10, 67),
+])
+def test_image_heart_rate(name, seconds, expected_bpm):
+    """Le BPM lu sur l'image doit correspondre aux annotations des médecins."""
+    response = send_image(f"tests/{name}.png", duration_seconds=seconds)
+    assert response.status_code == 200
+    assert response.json()["heart_rate"]["heart_rate_bpm"] == pytest.approx(expected_bpm, abs=4)
+    assert response.json()["diagnosis"]["class"] == "Normal"
+
+
+@pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
+def test_image_requires_duration():
+    """Sans durée, le BPM serait faux : la requête doit être refusée."""
+    assert send_image("tests/test_ecg.png").status_code == 422
+
+
+@pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
+def test_invalid_image_returns_400():
+    response = client.post(
+        "/predict/image",
+        files={"file": ("ecg.png", b"pas une image", "image/png")},
+        data={"duration_seconds": 5},
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.skipif(not API_AVAILABLE, reason="api.py absent")
+def test_predict_rejects_low_sampling_rate():
+    """Une fréquence trop basse doit donner 422, pas une erreur 500."""
+    response = client.post("/predict", json={"signal": [0.0, 1.0] * 500, "fs": 80})
+    assert response.status_code == 422

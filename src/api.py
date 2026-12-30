@@ -3,8 +3,8 @@ API FastAPI pour la détection d'arythmies cardiaques.
 """
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from pydantic import BaseModel, Field
 import numpy as np
 import joblib
 import csv
@@ -41,14 +41,14 @@ def log_prediction(signal, result):
 import sys
 sys.path.append('src')
 
-from preprocess import bandpass_filter, normalize, detect_r_peaks, extract_beats
+from preprocess import FS, prepare_beats, mean_heart_rate
 from image_processor import load_image, extract_signal
 from heart_rate import calculate_heart_rate
 
 app = FastAPI(
     title="ECG Arrhythmia Detector",
     description="Détection d'arythmies sur signal numérique OU image d'ECG",
-    version="0.3.0",
+    version="0.4.0",
 )
 
 app.add_middleware(
@@ -70,7 +70,20 @@ CLASSES = {0: "Normal", 1: "Ventricular", 2: "Atrial"}
 
 class ECGInput(BaseModel):
     signal: list[float]
-    fs: int = 360
+    # Sous 100 Hz, la bande utile du filtre (45 Hz) n'est plus représentable
+    fs: int = Field(default=FS, ge=100, le=10000)
+
+
+def classify(features):
+    """Classe majoritaire, part des battements concernés et détail par classe."""
+    preds = model.predict(features)
+    counts = np.bincount(preds, minlength=len(CLASSES))
+    final = int(counts.argmax())
+    return (
+        CLASSES[final],
+        float(counts[final] / len(preds)),
+        {CLASSES[i]: int(n) for i, n in enumerate(counts)},
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -97,27 +110,26 @@ def predict(data: ECGInput):
     if model is None:
         return {"error": "Modèle non chargé."}
 
-    raw_signal = np.array(data.signal, dtype=np.float32)
-    if len(raw_signal) < 100:
-        return {"error": "Signal trop court"}
+    raw_signal = np.array(data.signal, dtype=np.float64)
+    if len(raw_signal) < data.fs:
+        return {"error": "Signal trop court (1 seconde minimum)"}
+    if not np.all(np.isfinite(raw_signal)):
+        raise HTTPException(status_code=422, detail="Le signal contient des valeurs non finies")
 
-    filtered = bandpass_filter(raw_signal, fs=data.fs)
-    signal = normalize(filtered)
-    r_peaks = detect_r_peaks(signal, fs=data.fs)
-    beats = extract_beats(signal, r_peaks)
-
+    beats, features, r_peaks, _ = prepare_beats(raw_signal, fs=data.fs)
     if len(beats) == 0:
         return {"error": "Aucun battement détecté"}
 
-    preds = model.predict(beats.reshape(beats.shape[0], -1))
-    final = int(np.bincount(preds).argmax())
-
-    hr = (len(r_peaks) / (len(signal) / data.fs)) * 60
+    diagnosis, confidence, by_class = classify(features)
+    hr = mean_heart_rate(r_peaks)
+    if hr is None:  # un seul pic : estimation sur la durée du signal
+        hr = 60.0 * len(r_peaks) / (len(raw_signal) / data.fs)
 
     result = {
-        "diagnosis": CLASSES[final],
-        "confidence": float(np.mean(preds == final)),
+        "diagnosis": diagnosis,
+        "confidence": confidence,
         "beats_analyzed": len(beats),
+        "beats_by_class": by_class,
         "heart_rate": float(hr),
     }
 
@@ -131,7 +143,10 @@ def predict(data: ECGInput):
 
 
 @app.post("/predict/image")
-async def predict_from_image(file: UploadFile = File(...)):
+async def predict_from_image(
+    file: UploadFile = File(...),
+    duration_seconds: float = Form(..., ge=2, le=120, description="Durée couverte par le tracé"),
+):
     if file.content_type not in ["image/jpeg", "image/png", "image/jpg"]:
         raise HTTPException(status_code=400, detail="Format accepté : JPEG, PNG")
 
@@ -141,8 +156,10 @@ async def predict_from_image(file: UploadFile = File(...)):
 
     try:
         image = load_image(contents)
-        signal = extract_signal(image, fs=360)
-        heart_info = calculate_heart_rate(signal, fs=360)
+        signal = extract_signal(image, duration_seconds, fs=FS)
+        heart_info = calculate_heart_rate(signal, fs=FS)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -151,18 +168,14 @@ async def predict_from_image(file: UploadFile = File(...)):
 
     if model is not None:
         try:
-            filtered = bandpass_filter(signal, fs=360)
-            filtered_norm = normalize(filtered)
-            r_peaks = detect_r_peaks(filtered_norm, fs=360)
-            beats = extract_beats(filtered_norm, r_peaks)
-
+            beats, features, _, _ = prepare_beats(signal)
             if len(beats) > 0:
-                preds = model.predict(beats.reshape(beats.shape[0], -1))
-                final = int(np.bincount(preds).argmax())
+                label, confidence, by_class = classify(features)
                 diagnosis = {
-                    "class": CLASSES[final],
-                    "confidence": float(np.mean(preds == final)),
+                    "class": label,
+                    "confidence": confidence,
                     "beats_analyzed": len(beats),
+                    "beats_by_class": by_class,
                 }
         except Exception as e:
             diagnosis = {"error": str(e)}
